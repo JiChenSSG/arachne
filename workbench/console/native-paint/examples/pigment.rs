@@ -1,12 +1,17 @@
 //! Export a measured part scene with rigid joints and linear vertex colors.
-use arachne_paint::part_scene::{write_pigment, write_pigment_separate, Part};
+use arachne_paint::part_scene::{
+    write_geometry, write_pigment, write_pigment_separate, Geometry, Part,
+};
 use serde::Deserialize;
 use std::{env, error::Error, fs, io::Write};
 
 #[derive(Deserialize)]
-struct Scene {
-    format: String,
-    parts: Vec<Part>,
+#[serde(tag = "format")]
+enum Scene {
+    #[serde(rename = "arachne-part-scene-v2")]
+    Parts { parts: Vec<Part> },
+    #[serde(rename = "pigment-geometry-v1")]
+    Geometry { meshes: Vec<Geometry> },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -19,15 +24,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("pigment [--separate] scene.json joints.json output.glb".into());
     };
     let scene: Scene = serde_json::from_slice(&fs::read(scene)?)?;
-    if scene.format != "arachne-part-scene-v2" {
-        return Err("expected measured v2 scene".into());
-    }
     let mut bytes = Vec::new();
     let joints = serde_json::from_slice(&fs::read(joints)?)?;
-    if separate {
-        write_pigment_separate(&scene.parts, &joints, &mut bytes)?;
-    } else {
-        write_pigment(&scene.parts, &joints, &mut bytes)?;
+    match scene {
+        Scene::Parts { parts } if separate => write_pigment_separate(&parts, &joints, &mut bytes)?,
+        Scene::Parts { parts } => write_pigment(&parts, &joints, &mut bytes)?,
+        Scene::Geometry { .. } if separate => {
+            return Err("--separate requires a v2 part scene".into())
+        }
+        Scene::Geometry { meshes } => write_geometry(&meshes, &joints, &mut bytes)?,
     }
     fs::File::create_new(output)?.write_all(&bytes)?;
     Ok(())

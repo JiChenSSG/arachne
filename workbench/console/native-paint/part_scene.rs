@@ -1,4 +1,5 @@
 //! Compile named, editable primitive parts to the workbench's native GLB input.
+pub use crate::primitive_glb::pigment::{write_geometry, Geometry};
 use crate::{
     glb_binary::{split_glb, write_glb_stream},
     primitive_glb::write_primitive_glb,

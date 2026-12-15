@@ -3,6 +3,7 @@
 use super::{template, unit, write_glb_stream, Mesh};
 use crate::part_scene::{color, rotation, validate, Part};
 use indexmap::IndexMap;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -11,6 +12,75 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// Indexed triangles in model space, +Y up, counter-clockwise seen from outside.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Geometry {
+    pub joint: String,
+    pub vertices: Vec<[f64; 3]>,
+    pub triangles: Vec<[usize; 3]>,
+    pub colors: Vec<String>,
+}
+
+type Groups<'a> = HashMap<&'a str, IndexMap<usize, Batch>>;
+
+/// Preserve hard edges and split only vertices with distinct normals or colors.
+pub fn write_geometry(
+    geometry: &[Geometry],
+    joints: &BTreeMap<String, [f64; 3]>,
+    out: &mut impl Write,
+) -> Result<()> {
+    if geometry.is_empty() {
+        return Err("empty scene".into());
+    }
+    let mut groups = Groups::new();
+    for g in geometry {
+        let name = &g.joint;
+        let pivot = joints
+            .get(name)
+            .ok_or_else(|| format!("unknown joint: {name}"))?;
+        if g.triangles.is_empty() || g.triangles.len() != g.colors.len() {
+            return Err(format!("{name}: expected one color per triangle").into());
+        }
+        let batch = groups.entry(name).or_default().entry(0).or_default();
+        let mut seen = HashMap::new();
+        for (face, (ids, tint)) in g.triangles.iter().zip(&g.colors).enumerate() {
+            if ids.iter().any(|&i| i >= g.vertices.len()) {
+                return Err(format!("{name} triangle {face}: invalid index").into());
+            }
+            let points = ids
+                .map(|i| std::array::from_fn::<_, 3, _>(|k| (g.vertices[i][k] - pivot[k]) as f32));
+            let delta = |j: usize| {
+                std::array::from_fn(|k| f64::from(points[j][k]) - f64::from(points[0][k]))
+            };
+            let [a, b, c] = delta(1);
+            let [x, y, z] = delta(2);
+            let n = unit([b * z - c * y, c * x - a * z, a * y - b * x]).map(|v| v as f32);
+            if !n.iter().all(|v| v.is_finite()) {
+                return Err(format!("{name} triangle {face}: degenerate geometry").into());
+            }
+            let rgba = color(tint)?.map(|v| (v * 65535.).round() as u16);
+            for (i, p) in ids.iter().zip(points) {
+                let key = (*i, n.map(|v| if v == 0. { 0 } else { v.to_bits() }), rgba);
+                let next = u32::try_from(batch.positions.len())?;
+                let index = seen.entry(key).or_insert_with(|| {
+                    batch.positions.push(p);
+                    batch.normals.push(n);
+                    batch.colors.push(rgba);
+                    next
+                });
+                batch.indices.push(*index);
+            }
+        }
+    }
+    finish(
+        groups,
+        joints,
+        vec![json!({"pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.82}})],
+        out,
+    )
+}
 
 fn rotate([x, y, z, w]: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let cross = |[a, b, c]: [f64; 3]| [y * c - z * b, z * a - x * c, x * b - y * a];
@@ -158,7 +228,7 @@ pub(crate) fn write(
         return Err("empty scene".into());
     }
     let mut templates = HashMap::new();
-    let mut groups = HashMap::<&str, IndexMap<usize, Batch>>::new();
+    let mut groups = Groups::new();
     let mut materials = IndexMap::new();
     for part in parts {
         let (name, _) = part.name.split_once("__").ok_or("missing joint prefix")?;
@@ -184,10 +254,22 @@ pub(crate) fn write(
             .or_default()
             .append(&templates[&part.shape], part, *pivot)?;
     }
+    finish(groups, joints, materials.into_values().collect(), out)
+}
+
+fn finish(
+    mut groups: Groups<'_>,
+    joints: &BTreeMap<String, [f64; 3]>,
+    materials: Vec<Value>,
+    out: &mut impl Write,
+) -> Result<()> {
     let mut buffer = Buffer::default();
     let mut nodes = Vec::new();
     let mut meshes = Vec::new();
     for (name, pivot) in joints {
+        if name.trim().is_empty() || !pivot.iter().all(|v| (*v as f32).is_finite()) {
+            return Err(format!("invalid joint: {name}").into());
+        }
         let batches = groups
             .remove(name.as_str())
             .ok_or_else(|| format!("empty joint: {name}"))?;
@@ -200,7 +282,7 @@ pub(crate) fn write(
     }
     let doc = json!({"asset":{"version":"2.0","generator":"Arachne Pigment"},"scene":0,
         "scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],"nodes":nodes,"meshes":meshes,
-        "materials":materials.into_values().collect::<Vec<_>>(),"accessors":buffer.accessors,
+        "materials":materials,"accessors":buffer.accessors,
         "bufferViews":buffer.views,"buffers":[{"byteLength":buffer.bytes.len()}]});
     write_glb_stream(out, &serde_json::to_vec(&doc)?, &buffer.bytes)?;
     Ok(())
