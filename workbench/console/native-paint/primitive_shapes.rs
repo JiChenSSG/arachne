@@ -1,6 +1,10 @@
 //! Additional edit and project templates. Vertices along UV cuts get separate
 //! accessors but are welded into logical vertices by the primitive writer.
-use super::{around, unit, Mesh, PI, SEGMENTS, TAU};
+use super::{unit, Mesh, PI, TAU};
+const SEGMENTS: u16 = 48;
+fn around(index: u16) -> [f64; 2] {
+    super::around::<SEGMENTS>(index)
+}
 
 fn disk(mesh: &mut Mesh, r: f64, y: f64, s: f64, center: [f64; 2], scale: f64, face: u16) {
     let start = mesh.positions.len() as u16;

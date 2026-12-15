@@ -11,8 +11,6 @@ use std::{
     ops::Range,
 };
 
-const SEGMENTS: u16 = 48;
-const RINGS: u16 = 24;
 const FULL_CHART: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 const CORNERS: [[f64; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
 #[path = "primitive_shapes.rs"]
@@ -127,23 +125,23 @@ fn unit([x, y, z]: [f64; 3]) -> [f64; 3] {
     [x * scale, y * scale, z * scale]
 }
 
-fn around(index: u16) -> [f64; 2] {
+fn around<const SEGMENTS: u16>(index: u16) -> [f64; 2] {
     let theta = f64::from(index) / f64::from(SEGMENTS) * TAU;
     [theta.sin(), theta.cos()]
 }
 
-fn sphere() -> Mesh {
+fn sphere<const SEGMENTS: u16, const RINGS: u16>() -> Mesh {
     let mut mesh = Mesh::default();
     for ring in 0..=RINGS {
         let v = f64::from(ring) / f64::from(RINGS);
         let theta = v * PI;
         let offset = match ring {
             0 => 0.5 / f64::from(SEGMENTS),
-            RINGS => -0.5 / f64::from(SEGMENTS),
+            r if r == RINGS => -0.5 / f64::from(SEGMENTS),
             _ => 0.0,
         };
         for i in 0..=SEGMENTS {
-            let [sin, cos] = around(i);
+            let [sin, cos] = around::<SEGMENTS>(i);
             let p = [-cos * theta.sin(), theta.cos(), sin * theta.sin()];
             mesh.vertex(
                 p,
@@ -172,11 +170,11 @@ fn sphere() -> Mesh {
     mesh
 }
 
-fn cylinder(metric: bool) -> Mesh {
+fn cylinder<const SEGMENTS: u16>(metric: bool) -> Mesh {
     let mut mesh = Mesh::default();
     for height in [1.0, -1.0] {
         for i in 0..=SEGMENTS {
-            let [sin, cos] = around(i);
+            let [sin, cos] = around::<SEGMENTS>(i);
             mesh.vertex(
                 [0.8 * sin, height, 0.8 * cos],
                 unit([sin, 0.0, cos]),
@@ -210,7 +208,7 @@ fn cylinder(metric: bool) -> Mesh {
             mesh.vertex([0.0, height, 0.0], normal, [0.5, 0.5]);
         }
         for i in 0..=SEGMENTS {
-            let [sin, cos] = around(i);
+            let [sin, cos] = around::<SEGMENTS>(i);
             mesh.vertex(
                 [0.8 * sin, height, 0.8 * cos],
                 normal,
@@ -250,7 +248,7 @@ pub fn write_primitive_glb(
     output: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Unversioned addPrimitive steps have to replay their original UVs.
-    write_template(kind, name, false, output)
+    write_template(kind, name, false, false, output)
 }
 
 pub fn write_editor_primitive_glb(
@@ -258,20 +256,23 @@ pub fn write_editor_primitive_glb(
     name: &str,
     output: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    write_template(kind, name, true, output)
+    write_template(kind, name, true, false, output)
 }
 
-fn write_template(
+pub(crate) fn write_template(
     kind: &str,
     name: &str,
     metric: bool,
+    low_poly: bool,
     output: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mesh = match kind {
         "plane" => plane(),
         "cube" => cube(metric),
-        "sphere" => sphere(),
-        "cylinder" => cylinder(metric),
+        "sphere" if low_poly => sphere::<12, 8>(),
+        "cylinder" if low_poly => cylinder::<12>(metric),
+        "sphere" => sphere::<48, 24>(),
+        "cylinder" => cylinder::<48>(metric),
         "cone" => shapes::cone(),
         "circle" => shapes::circle(),
         "torus" => shapes::torus(),

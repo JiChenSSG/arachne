@@ -168,6 +168,25 @@ pub fn write_sized(
     out: &mut impl Write,
     measured: bool,
 ) -> Result<(), Box<dyn Error>> {
+    compile(parts, out, measured, None)
+}
+
+/// Group parts named Joint__suffix around a world-space pivot. Pigment uses
+/// COLOR_0 instead of the material tint; ordinary project saves stay unchanged.
+pub fn write_pigment(
+    parts: &[Part],
+    joints: &std::collections::BTreeMap<String, [f64; 3]>,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn Error>> {
+    compile(parts, out, true, Some(joints))
+}
+
+fn compile(
+    parts: &[Part],
+    out: &mut impl Write,
+    measured: bool,
+    joints: Option<&std::collections::BTreeMap<String, [f64; 3]>>,
+) -> Result<(), Box<dyn Error>> {
     validate(parts)?;
     if parts.is_empty() {
         return Err("请先添加至少一个部件".into());
@@ -180,10 +199,18 @@ pub fn write_sized(
     let mut mats = Vec::new();
     let mut geometry = HashMap::<Shape, Value>::new();
     let mut slots = HashMap::new();
+    let mut colors = HashMap::new();
+    let mut children = HashMap::<&str, Vec<usize>>::new();
     for p in parts {
         if !geometry.contains_key(&p.shape) {
             let mut src = Vec::new();
-            write_primitive_glb(p.shape.name(), p.shape.name(), &mut src)?;
+            crate::primitive_glb::write_template(
+                p.shape.name(),
+                p.shape.name(),
+                false,
+                joints.is_some(),
+                &mut src,
+            )?;
             let (meta, buffer) = split_glb(&src).map_err(|_| "无效的内置几何")?;
             let doc: Value = serde_json::from_slice(meta)?;
             let first = acc.len();
@@ -223,10 +250,38 @@ pub fn write_sized(
                 scale[axis] = if span == 0. { 1. } else { p.size[axis] / span };
             }
         }
-        nodes.push(json!({"name":p.name,"mesh":meshes.len(),"translation":p.position,"rotation":rotation(p.rotation),"scale":scale}));
+        let mut translation = p.position;
+        if let Some(joints) = joints {
+            let (key, _) = p.name.split_once("__").ok_or("missing joint prefix")?;
+            let pivot = joints.get(key).ok_or("unknown joint")?;
+            children.entry(key).or_default().push(nodes.len());
+            translation = std::array::from_fn(|i| p.position[i] - pivot[i]);
+            let count = pos["count"].as_u64().ok_or("invalid vertex count")? as usize;
+            let rgba = color(&m.color)?.map(|v| (v * 65535.).round() as u16);
+            let index = colors.entry((rgba, count)).or_insert_with(|| {
+                let index = acc.len();
+                acc.push(json!({"bufferView":views.len(),"componentType":5123,"normalized":true,"type":"VEC4","count":count}));
+                views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":count*8,"target":34962}));
+                for _ in 0..count {
+                    for v in rgba { bin.extend_from_slice(&v.to_le_bytes()); }
+                }
+                index
+            });
+            prim["attributes"]["COLOR_0"] = json!(*index);
+            mats[slot]["pbrMetallicRoughness"]["baseColorFactor"] = json!([1, 1, 1, 1]);
+        }
+        nodes.push(json!({"name":p.name,"mesh":meshes.len(),"translation":translation,"rotation":rotation(p.rotation),"scale":scale}));
         meshes.push(json!({"name":p.name,"primitives":[prim]}));
     }
-    let doc = json!({"asset":{"version":"2.0","generator":"Arachne CLI"},"scene":0,"scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],"nodes":nodes,"materials":mats,"meshes":meshes,"accessors":acc,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
+    let mut first_root = 0;
+    if let Some(joints) = joints {
+        first_root = nodes.len();
+        for (name, pivot) in joints {
+            let members = children.get(name.as_str()).ok_or("empty joint")?;
+            nodes.push(json!({"name":name,"translation":pivot,"children":members}));
+        }
+    }
+    let doc = json!({"asset":{"version":"2.0","generator":"Arachne CLI"},"scene":0,"scenes":[{"nodes":(first_root..nodes.len()).collect::<Vec<_>>()}],"nodes":nodes,"materials":mats,"meshes":meshes,"accessors":acc,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
     write_glb_stream(out, &serde_json::to_vec(&doc)?, &bin)?;
     Ok(())
 }
