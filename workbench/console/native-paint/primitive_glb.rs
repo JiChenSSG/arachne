@@ -15,6 +15,8 @@ const FULL_CHART: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 const CORNERS: [[f64; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
 #[path = "primitive_shapes.rs"]
 mod shapes;
+#[path = "pigment.rs"]
+pub(crate) mod pigment;
 
 #[derive(Default)]
 struct Mesh {
@@ -259,14 +261,8 @@ pub fn write_editor_primitive_glb(
     write_template(kind, name, true, false, output)
 }
 
-pub(crate) fn write_template(
-    kind: &str,
-    name: &str,
-    metric: bool,
-    low_poly: bool,
-    output: &mut impl Write,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mesh = match kind {
+fn template(kind: &str, metric: bool, low_poly: bool) -> Result<Mesh, Box<dyn std::error::Error>> {
+    Ok(match kind {
         "plane" => plane(),
         "cube" => cube(metric),
         "sphere" if low_poly => sphere::<12, 8>(),
@@ -278,7 +274,17 @@ pub(crate) fn write_template(
         "torus" => shapes::torus(),
         "icosphere" => shapes::icosphere(),
         _ => return Err("不支持的模型模板".into()),
-    };
+    })
+}
+
+pub(crate) fn write_template(
+    kind: &str,
+    name: &str,
+    metric: bool,
+    low_poly: bool,
+    output: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mesh = template(kind, metric, low_poly)?;
     let mut seen = HashMap::new();
     let mut min = mesh.positions[0];
     let mut max = min;

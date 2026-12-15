@@ -20,7 +20,7 @@ pub enum Shape {
     Plane,
 }
 impl Shape {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Cube => "cube",
             Self::Sphere => "sphere",
@@ -120,7 +120,7 @@ pub fn validate(parts: &[Part]) -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
-fn rotation(deg: [f64; 3]) -> [f64; 4] {
+pub(crate) fn rotation(deg: [f64; 3]) -> [f64; 4] {
     let [(x, cx), (y, cy), (z, cz)] = deg.map(|v| (v.to_radians() / 2.).sin_cos());
     [
         x * cy * cz - cx * y * z,
@@ -174,6 +174,15 @@ pub fn write_sized(
 /// Group parts named Joint__suffix around a world-space pivot. Pigment uses
 /// COLOR_0 instead of the material tint; ordinary project saves stay unchanged.
 pub fn write_pigment(
+    parts: &[Part],
+    joints: &std::collections::BTreeMap<String, [f64; 3]>,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn Error>> {
+    crate::primitive_glb::pigment::write(parts, joints, out)
+}
+
+/// Keep individual editable meshes and UVs for diagnostic exports.
+pub fn write_pigment_separate(
     parts: &[Part],
     joints: &std::collections::BTreeMap<String, [f64; 3]>,
     out: &mut impl Write,
